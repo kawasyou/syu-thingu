@@ -1,0 +1,1030 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="icon" href="irasutoya.png">
+    <title>シューティングゲーム</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            background: linear-gradient(135deg, #0f0f23, #1a1a3e);
+            font-family: 'Arial', sans-serif;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            color: white;
+        }
+        
+        .game-container {
+            position: relative;
+            border: 3px solid #00ffff;
+            border-radius: 10px;
+            box-shadow: 0 0 30px #00ffff;
+            overflow: hidden;
+        }
+        
+        canvas {
+            background: radial-gradient(circle at 50% 50%, #001122, #000011);
+            display: block;
+        }
+        
+        .ui {
+            position: absolute;
+            top: 10px;
+            left: 10px;
+            z-index: 10;
+            background: rgba(0, 0, 0, 0.7);
+            padding: 10px;
+            border-radius: 8px;
+            border: 1px solid #00ffff;
+        }
+        
+        .ui div {
+            margin: 5px 0;
+            font-size: 14px;
+            color: #00ffff;
+        }
+        
+        .controls {
+            position: absolute;
+            bottom: 10px;
+            left: 10px;
+            z-index: 10;
+            background: rgba(0, 0, 0, 0.7);
+            padding: 10px;
+            border-radius: 8px;
+            border: 1px solid #00ffff;
+            font-size: 12px;
+            max-width: 200px;
+        }
+        
+        .game-over {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            background: rgba(0, 0, 0, 0.9);
+            padding: 30px;
+            border-radius: 10px;
+            border: 2px solid #ff0000;
+            text-align: center;
+            z-index: 20;
+            display: none;
+        }
+        
+        .restart-btn {
+            background: #00ffff;
+            color: #000;
+            border: none;
+            padding: 10px 20px;
+            border-radius: 5px;
+            cursor: pointer;
+            font-size: 16px;
+            margin-top: 15px;
+        }
+        
+        .restart-btn:hover {
+            background: #00cccc;
+        }
+    </style>
+</head>
+<body>
+    <div class="game-container">
+        <canvas id="gameCanvas" width="800" height="600"></canvas>
+        
+        <div class="ui">
+            <div>HP: <span id="hp">100</span></div>
+            <div>弾薬: <span id="ammo">30</span></div>
+            <div>スコア: <span id="score">0</span></div>
+            <div>レベル: <span id="level">1</span></div>
+            <div>敵撃破: <span id="kills">0</span></div>
+            <div>難易度: <span id="difficulty">1.0</span></div>
+        </div>
+        
+        <div class="controls">
+            <strong>操作方法:</strong><br>
+            WASD / 矢印キー: 移動<br>
+            スペース: 射撃<br>
+            青い物資: 弾薬補給<br>
+            緑の物資: HP回復<br>
+            <span style="color: #ff4444;">赤い警告: レーザー予告</span>
+        </div>
+        
+        <div class="game-over" id="gameOver">
+            <h2>ゲームオーバー</h2>
+            <p>最終スコア: <span id="finalScore">0</span></p>
+            <p>撃破数: <span id="finalKills">0</span></p>
+            <button class="restart-btn" onclick="restartGame()">再開</button>
+        </div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        
+        // ゲーム状態
+        let gameState = {
+            running: true,
+            score: 0,
+            level: 1,
+            kills: 0,
+            bossActive: false,
+            bossTimer: 0,
+            difficulty: 1,
+            waveTimer: 0
+        };
+        
+        // プレイヤー
+        const player = {
+            x: canvas.width / 2,
+            y: canvas.height - 80,
+            width: 30,
+            height: 30,
+            speed: 5,
+            hp: 100,
+            maxHp: 100,
+            ammo: 30,
+            maxAmmo: 50,
+            invulnerable: 0
+        };
+        
+        // 配列
+        let bullets = [];
+        let enemies = [];
+        let enemyBullets = [];
+        let supplies = [];
+        let particles = [];
+        let stars = [];
+        let laserWarnings = [];
+        let lasers = [];
+        let boss = null;
+        
+        // キー入力
+        const keys = {};
+        
+        // 星空背景を初期化
+        function initStars() {
+            for (let i = 0; i < 100; i++) {
+                stars.push({
+                    x: Math.random() * canvas.width,
+                    y: Math.random() * canvas.height,
+                    speed: Math.random() * 0.5 + 0.1,
+                    size: Math.random() * 2 + 1
+                });
+            }
+        }
+        
+        // 敵の種類
+        const enemyTypes = {
+            basic: { hp: 1, speed: 2, score: 10, color: '#ff4444', size: 20, shootChance: 0.005 },
+            fast: { hp: 1, speed: 4, score: 20, color: '#ffaa44', size: 15, shootChance: 0.008 },
+            tank: { hp: 3, speed: 1, score: 50, color: '#44ff44', size: 30, shootChance: 0.003 },
+            shooter: { hp: 2, speed: 2.5, score: 30, color: '#aa44ff', size: 22, shootChance: 0.012 }
+        };
+        
+        // 物資の種類
+        const supplyTypes = {
+            ammo: { color: '#4444ff', effect: () => { player.ammo = Math.min(player.maxAmmo, player.ammo + 15); } },
+            health: { color: '#44ff44', effect: () => { player.hp = Math.min(player.maxHp, player.hp + 25); } }
+        };
+        
+        // パーティクル生成
+        function createParticles(x, y, color, count = 8) {
+            for (let i = 0; i < count; i++) {
+                particles.push({
+                    x: x,
+                    y: y,
+                    vx: (Math.random() - 0.5) * 6,
+                    vy: (Math.random() - 0.5) * 6,
+                    life: 30,
+                    maxLife: 30,
+                    color: color,
+                    size: Math.random() * 3 + 2
+                });
+            }
+        }
+        
+        // レーザー警告生成
+        function createLaserWarning() {
+            const type = Math.random() < 0.6 ? 'vertical' : 'horizontal';
+            
+            if (type === 'vertical') {
+                laserWarnings.push({
+                    x: Math.random() * (canvas.width - 40),
+                    y: 0,
+                    width: 40,
+                    height: canvas.height,
+                    type: type,
+                    timer: 120,
+                    alpha: 0
+                });
+            } else {
+                laserWarnings.push({
+                    x: 0,
+                    y: Math.random() * (canvas.height - 40),
+                    width: canvas.width,
+                    height: 40,
+                    type: type,
+                    timer: 120,
+                    alpha: 0
+                });
+            }
+        }
+        
+        // レーザー発射
+        function fireLaser(warning) {
+            lasers.push({
+                x: warning.x,
+                y: warning.y,
+                width: warning.width,
+                height: warning.height,
+                type: warning.type,
+                duration: 90,
+                damage: 30
+            });
+        }
+        
+        // ボス生成
+        function spawnBoss() {
+            const bossTypes = ['guardian', 'destroyer', 'overlord'];
+            const bossType = bossTypes[Math.min(Math.floor((gameState.level - 1) / 3), 2)];
+            
+            let bossData;
+            switch(bossType) {
+                case 'guardian':
+                    bossData = { hp: 50, maxHp: 50, speed: 1, size: 80, color: '#ff0080', score: 500 };
+                    break;
+                case 'destroyer':
+                    bossData = { hp: 80, maxHp: 80, speed: 1.5, size: 100, color: '#8000ff', score: 1000 };
+                    break;
+                case 'overlord':
+                    bossData = { hp: 120, maxHp: 120, speed: 2, size: 120, color: '#ff8000', score: 2000 };
+                    break;
+            }
+            
+            boss = {
+                x: canvas.width / 2 - bossData.size / 2,
+                y: -bossData.size,
+                width: bossData.size,
+                height: bossData.size,
+                hp: bossData.hp,
+                maxHp: bossData.maxHp,
+                speed: bossData.speed,
+                color: bossData.color,
+                type: bossType,
+                score: bossData.score,
+                phase: 1,
+                actionTimer: 0,
+                moveDirection: 1,
+                specialAttackTimer: 0
+            };
+            
+            gameState.bossActive = true;
+            gameState.bossTimer = 0;
+        }
+        
+        // ボス攻撃パターン
+        function bossAttack() {
+            if (!boss) return;
+            
+            boss.actionTimer++;
+            boss.specialAttackTimer++;
+            
+            // 通常攻撃
+            if (boss.actionTimer % 30 === 0) {
+                // 3way弾
+                for (let i = -1; i <= 1; i++) {
+                    shoot(boss.x + boss.width / 2 + i * 20, boss.y + boss.height, 1, 4, '#ff4444');
+                }
+            }
+            
+            // 特殊攻撃
+            if (boss.specialAttackTimer > 180) {
+                if (boss.type === 'guardian' && boss.phase >= 2) {
+                    // 円形弾幕
+                    for (let angle = 0; angle < Math.PI * 2; angle += Math.PI / 8) {
+                        const vx = Math.cos(angle) * 3;
+                        const vy = Math.sin(angle) * 3;
+                        enemyBullets.push({
+                            x: boss.x + boss.width / 2,
+                            y: boss.y + boss.height / 2,
+                            vx: vx,
+                            vy: vy,
+                            speed: 0,
+                            width: 8,
+                            height: 8,
+                            color: '#ff8844'
+                        });
+                    }
+                } else if (boss.type === 'destroyer') {
+                    // レーザー乱射
+                    createLaserWarning();
+                    if (Math.random() < 0.5) createLaserWarning();
+                } else if (boss.type === 'overlord') {
+                    // 大量弾幕 + レーザー
+                    for (let i = 0; i < 20; i++) {
+                        shoot(boss.x + Math.random() * boss.width, boss.y + boss.height, 1, 2 + Math.random() * 3, '#ff0088');
+                    }
+                    createLaserWarning();
+                }
+                boss.specialAttackTimer = 0;
+            }
+        }
+        
+        // 敵ウェーブ生成
+        function spawnEnemyWave() {
+            const waveSize = Math.min(3 + Math.floor(gameState.difficulty / 2), 8);
+            const formation = ['line', 'v-formation', 'circle'][Math.floor(Math.random() * 3)];
+            
+            for (let i = 0; i < waveSize; i++) {
+                const types = Object.keys(enemyTypes);
+                const type = types[Math.floor(Math.random() * types.length)];
+                const stats = enemyTypes[type];
+                
+                let x, y;
+                switch(formation) {
+                    case 'line':
+                        x = (canvas.width / (waveSize + 1)) * (i + 1) - stats.size / 2;
+                        y = -stats.size - i * 30;
+                        break;
+                    case 'v-formation':
+                        x = canvas.width / 2 + (i - waveSize / 2) * 40;
+                        y = -stats.size - Math.abs(i - waveSize / 2) * 20;
+                        break;
+                    case 'circle':
+                        const angle = (Math.PI * 2 / waveSize) * i;
+                        x = canvas.width / 2 + Math.cos(angle) * 100;
+                        y = -stats.size - 50;
+                        break;
+                }
+                
+                enemies.push({
+                    x: Math.max(0, Math.min(canvas.width - stats.size, x)),
+                    y: y,
+                    width: stats.size,
+                    height: stats.size,
+                    speed: stats.speed + gameState.difficulty * 0.2,
+                    hp: stats.hp + Math.floor(gameState.difficulty / 3),
+                    maxHp: stats.hp + Math.floor(gameState.difficulty / 3),
+                    type: type,
+                    lastShot: Math.random() * 60
+                });
+            }
+        }
+            const types = Object.keys(enemyTypes);
+            const type = types[Math.floor(Math.random() * types.length)];
+            const stats = enemyTypes[type];
+            
+        // 敵生成
+        function spawnEnemy() {
+            const types = Object.keys(enemyTypes);
+            const type = types[Math.floor(Math.random() * types.length)];
+            const stats = enemyTypes[type];
+            
+            enemies.push({
+                x: Math.random() * (canvas.width - stats.size),
+                y: -stats.size,
+                width: stats.size,
+                height: stats.size,
+                speed: stats.speed + gameState.difficulty * 0.2,
+                hp: stats.hp + Math.floor(gameState.difficulty / 3),
+                maxHp: stats.hp + Math.floor(gameState.difficulty / 3),
+                type: type,
+                lastShot: 0
+            });
+        }
+        
+        // 物資生成
+        function spawnSupply() {
+            const types = Object.keys(supplyTypes);
+            const type = types[Math.floor(Math.random() * types.length)];
+            
+            supplies.push({
+                x: Math.random() * (canvas.width - 20),
+                y: -20,
+                width: 20,
+                height: 20,
+                speed: 2,
+                type: type,
+                rotation: 0
+            });
+        }
+        
+        // 弾丸発射
+        function shoot(x, y, direction = -1, speed = 8, color = '#00ffff') {
+            if (direction === -1) {
+                if (player.ammo > 0) {
+                    bullets.push({
+                        x: x,
+                        y: y,
+                        speed: speed,
+                        width: 4,
+                        height: 10,
+                        color: color
+                    });
+                    player.ammo--;
+                }
+            } else {
+                enemyBullets.push({
+                    x: x,
+                    y: y,
+                    speed: speed,
+                    width: 6,
+                    height: 6,
+                    color: color
+                });
+            }
+        }
+        
+        // 衝突判定
+        function checkCollision(rect1, rect2) {
+            return rect1.x < rect2.x + rect2.width &&
+                   rect1.x + rect1.width > rect2.x &&
+                   rect1.y < rect2.y + rect2.height &&
+                   rect1.y + rect1.height > rect2.y;
+        }
+        
+        // 更新処理
+        function update() {
+            if (!gameState.running) return;
+            
+            // プレイヤー移動
+            if (keys['w'] || keys['W'] || keys['ArrowUp']) player.y = Math.max(0, player.y - player.speed);
+            if (keys['s'] || keys['S'] || keys['ArrowDown']) player.y = Math.min(canvas.height - player.height, player.y + player.speed);
+            if (keys['a'] || keys['A'] || keys['ArrowLeft']) player.x = Math.max(0, player.x - player.speed);
+            if (keys['d'] || keys['D'] || keys['ArrowRight']) player.x = Math.min(canvas.width - player.width, player.x + player.speed);
+            
+            // 無敵時間減少
+            if (player.invulnerable > 0) player.invulnerable--;
+            
+            // 星空更新
+            stars.forEach(star => {
+                star.y += star.speed;
+                if (star.y > canvas.height) {
+                    star.y = -star.size;
+                    star.x = Math.random() * canvas.width;
+                }
+            });
+            
+            // プレイヤーの弾丸更新
+            bullets = bullets.filter(bullet => {
+                bullet.y -= bullet.speed;
+                return bullet.y > -bullet.height;
+            });
+            
+            // 敵の弾丸更新（特殊弾丸の処理）
+            enemyBullets = enemyBullets.filter(bullet => {
+                if (bullet.vx !== undefined && bullet.vy !== undefined) {
+                    // 円形弾幕の弾丸
+                    bullet.x += bullet.vx;
+                    bullet.y += bullet.vy;
+                } else {
+                    bullet.y += bullet.speed;
+                }
+                return bullet.y < canvas.height + bullet.height && bullet.x > -bullet.width && bullet.x < canvas.width + bullet.width;
+            });
+            
+            // ボス更新
+            if (boss) {
+                gameState.bossTimer++;
+                
+                // ボス移動
+                boss.x += boss.moveDirection * boss.speed;
+                if (boss.x <= 0 || boss.x >= canvas.width - boss.width) {
+                    boss.moveDirection *= -1;
+                }
+                
+                // ボス攻撃
+                bossAttack();
+                
+                // ボスフェーズ変更
+                const hpPercent = boss.hp / boss.maxHp;
+                if (hpPercent < 0.7 && boss.phase === 1) {
+                    boss.phase = 2;
+                    boss.speed *= 1.5;
+                } else if (hpPercent < 0.3 && boss.phase === 2) {
+                    boss.phase = 3;
+                    boss.speed *= 1.3;
+                }
+            }
+            
+            // 難易度とウェーブ管理
+            gameState.waveTimer++;
+            gameState.difficulty = 1 + Math.floor(gameState.kills / 5) * 0.5;
+            
+            // ボス出現判定
+            if (!gameState.bossActive && gameState.kills > 0 && gameState.kills % 25 === 0) {
+                spawnBoss();
+            }
+            // 敵更新
+            enemies.forEach(enemy => {
+                enemy.y += enemy.speed;
+                
+                // 敵の射撃（難易度に応じて頻度増加）
+                enemy.lastShot++;
+                const shootChance = enemyTypes[enemy.type].shootChance * (1 + gameState.difficulty * 0.3);
+                if (enemy.lastShot > 60 && Math.random() < shootChance) {
+                    shoot(enemy.x + enemy.width / 2, enemy.y + enemy.height, 1, 3, '#ff6666');
+                    enemy.lastShot = 0;
+                }
+            });
+            
+            // 物資更新
+            supplies.forEach(supply => {
+                supply.y += supply.speed;
+                supply.rotation += 0.1;
+            });
+            
+            // レーザー警告更新
+            laserWarnings = laserWarnings.filter(warning => {
+                warning.timer--;
+                warning.alpha = Math.sin((120 - warning.timer) * 0.1) * 0.5 + 0.5;
+                
+                if (warning.timer <= 0) {
+                    fireLaser(warning);
+                    return false;
+                }
+                return true;
+            });
+            
+            // レーザー更新
+            lasers = lasers.filter(laser => {
+                laser.duration--;
+                return laser.duration > 0;
+            });
+            
+            // パーティクル更新
+            particles = particles.filter(particle => {
+                particle.x += particle.vx;
+                particle.y += particle.vy;
+                particle.vx *= 0.98;
+                particle.vy *= 0.98;
+                particle.life--;
+                return particle.life > 0;
+            });
+            
+            // 衝突判定：プレイヤーの弾と敵
+            bullets.forEach((bullet, bulletIndex) => {
+                enemies.forEach((enemy, enemyIndex) => {
+                    if (checkCollision(bullet, enemy)) {
+                        enemy.hp--;
+                        bullets.splice(bulletIndex, 1);
+                        createParticles(enemy.x + enemy.width / 2, enemy.y + enemy.height / 2, enemyTypes[enemy.type].color);
+                        
+                        if (enemy.hp <= 0) {
+                            gameState.score += enemyTypes[enemy.type].score;
+                            gameState.kills++;
+                            enemies.splice(enemyIndex, 1);
+                            createParticles(enemy.x + enemy.width / 2, enemy.y + enemy.height / 2, '#ffff00', 12);
+                        }
+                    }
+                });
+                
+                // プレイヤーの弾とボス
+                if (boss && checkCollision(bullet, boss)) {
+                    boss.hp -= 2;
+                    bullets.splice(bulletIndex, 1);
+                    createParticles(boss.x + boss.width / 2, boss.y + boss.height / 2, boss.color);
+                    
+                    if (boss.hp <= 0) {
+                        gameState.score += boss.score;
+                        gameState.kills += 5;
+                        createParticles(boss.x + boss.width / 2, boss.y + boss.height / 2, '#ffff00', 30);
+                        boss = null;
+                        gameState.bossActive = false;
+                        // ボス撃破後の報酬
+                        player.ammo = player.maxAmmo;
+                        player.hp = Math.min(player.maxHp, player.hp + 50);
+                    }
+                }
+            });
+            
+            // 衝突判定：敵の弾とプレイヤー
+            if (player.invulnerable === 0) {
+                enemyBullets.forEach((bullet, bulletIndex) => {
+                    if (checkCollision(bullet, player)) {
+                        player.hp -= 15;
+                        player.invulnerable = 60;
+                        enemyBullets.splice(bulletIndex, 1);
+                        createParticles(player.x + player.width / 2, player.y + player.height / 2, '#ff0000');
+                    }
+                });
+                
+                // 衝突判定：敵とプレイヤー
+                enemies.forEach((enemy, enemyIndex) => {
+                    if (checkCollision(enemy, player)) {
+                        player.hp -= 20;
+                        player.invulnerable = 90;
+                        enemies.splice(enemyIndex, 1);
+                        createParticles(player.x + player.width / 2, player.y + player.height / 2, '#ff0000', 15);
+                    }
+                });
+                
+                // 衝突判定：ボスとプレイヤー
+                if (boss && checkCollision(boss, player)) {
+                    player.hp -= 40;
+                    player.invulnerable = 120;
+                    createParticles(player.x + player.width / 2, player.y + player.height / 2, '#ff0000', 25);
+                }
+                
+                // 衝突判定：レーザーとプレイヤー
+                lasers.forEach(laser => {
+                    if (checkCollision(laser, player)) {
+                        player.hp -= laser.damage;
+                        player.invulnerable = 120;
+                        createParticles(player.x + player.width / 2, player.y + player.height / 2, '#ff4444', 20);
+                    }
+                });
+            }
+            
+            // 衝突判定：物資とプレイヤー
+            supplies.forEach((supply, supplyIndex) => {
+                if (checkCollision(supply, player)) {
+                    supplyTypes[supply.type].effect();
+                    supplies.splice(supplyIndex, 1);
+                    createParticles(supply.x + supply.width / 2, supply.y + supply.height / 2, supplyTypes[supply.type].color, 10);
+                }
+            });
+            
+            // 画面外の敵と物資を削除
+            enemies = enemies.filter(enemy => enemy.y < canvas.height + enemy.height);
+            supplies = supplies.filter(supply => supply.y < canvas.height + supply.height);
+            
+            // レベルアップ
+            const newLevel = Math.floor(gameState.kills / 10) + 1;
+            if (newLevel > gameState.level) {
+                gameState.level = newLevel;
+                player.maxAmmo += 5;
+                player.ammo = player.maxAmmo;
+            }
+            
+            // ゲームオーバー判定
+            if (player.hp <= 0) {
+                gameState.running = false;
+                document.getElementById('gameOver').style.display = 'block';
+                document.getElementById('finalScore').textContent = gameState.score;
+                document.getElementById('finalKills').textContent = gameState.kills;
+            }
+        }
+        
+        // 描画処理
+        function draw() {
+            // 背景クリア
+            ctx.fillStyle = 'rgba(0, 0, 17, 0.1)';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            
+            // 星空描画
+            ctx.fillStyle = 'white';
+            stars.forEach(star => {
+                ctx.globalAlpha = 0.8;
+                ctx.fillRect(star.x, star.y, star.size, star.size);
+            });
+            ctx.globalAlpha = 1;
+            
+            // レーザー警告描画
+            laserWarnings.forEach(warning => {
+                ctx.globalAlpha = warning.alpha * 0.6;
+                ctx.fillStyle = '#ff0000';
+                ctx.fillRect(warning.x, warning.y, warning.width, warning.height);
+                
+                // 警告枠線
+                ctx.globalAlpha = warning.alpha;
+                ctx.strokeStyle = '#ffff00';
+                ctx.lineWidth = 3;
+                ctx.setLineDash([10, 10]);
+                ctx.strokeRect(warning.x, warning.y, warning.width, warning.height);
+                ctx.setLineDash([]);
+                
+                // 警告文字
+                ctx.globalAlpha = 1;
+                ctx.fillStyle = '#ffff00';
+                ctx.font = 'bold 20px Arial';
+                ctx.textAlign = 'center';
+                if (warning.type === 'vertical') {
+                    ctx.save();
+                    ctx.translate(warning.x + warning.width / 2, warning.y + warning.height / 2);
+                    ctx.rotate(-Math.PI / 2);
+                    ctx.fillText('DANGER', 0, 0);
+                    ctx.restore();
+                } else {
+                    ctx.fillText('DANGER', warning.x + warning.width / 2, warning.y + warning.height / 2 + 5);
+                }
+            });
+            ctx.globalAlpha = 1;
+            
+            // レーザー描画
+            lasers.forEach(laser => {
+                // レーザー本体
+                ctx.fillStyle = '#ff0044';
+                ctx.fillRect(laser.x, laser.y, laser.width, laser.height);
+                
+                // レーザーの輝き効果
+                ctx.shadowBlur = 20;
+                ctx.shadowColor = '#ff0044';
+                ctx.fillStyle = '#ff6688';
+                ctx.fillRect(laser.x + 2, laser.y + 2, laser.width - 4, laser.height - 4);
+                ctx.shadowBlur = 0;
+                
+                // レーザーのコア
+                ctx.fillStyle = '#ffffff';
+                if (laser.type === 'vertical') {
+                    ctx.fillRect(laser.x + laser.width / 2 - 2, laser.y, 4, laser.height);
+                } else {
+                    ctx.fillRect(laser.x, laser.y + laser.height / 2 - 2, laser.width, 4);
+                }
+            });
+            
+            // プレイヤー描画
+            if (player.invulnerable % 10 < 5) {
+                ctx.fillStyle = player.invulnerable > 0 ? '#ff8888' : '#00ffff';
+                ctx.fillRect(player.x, player.y, player.width, player.height);
+                
+                // プレイヤーの詳細
+                ctx.fillStyle = '#ffffff';
+                ctx.fillRect(player.x + 5, player.y - 5, 20, 3);
+                ctx.fillRect(player.x + 12, player.y + 30, 6, 8);
+            }
+            
+            // プレイヤーの弾丸描画
+            ctx.fillStyle = '#00ffff';
+            bullets.forEach(bullet => {
+                ctx.fillRect(bullet.x, bullet.y, bullet.width, bullet.height);
+                // グロー効果
+                ctx.shadowBlur = 10;
+                ctx.shadowColor = '#00ffff';
+                ctx.fillRect(bullet.x, bullet.y, bullet.width, bullet.height);
+                ctx.shadowBlur = 0;
+            });
+            
+            // 敵の弾丸描画
+            ctx.fillStyle = '#ff6666';
+            enemyBullets.forEach(bullet => {
+                ctx.beginPath();
+                ctx.arc(bullet.x + bullet.width / 2, bullet.y + bullet.height / 2, bullet.width / 2, 0, Math.PI * 2);
+                ctx.fill();
+            });
+            
+            // ボス描画
+            if (boss) {
+                ctx.save();
+                
+                // ボスの影
+                ctx.fillStyle = 'rgba(0, 0, 0, 0.3)';
+                ctx.fillRect(boss.x + 5, boss.y + 5, boss.width, boss.height);
+                
+                // ボス本体のグロー効果
+                ctx.shadowBlur = 15;
+                ctx.shadowColor = boss.color;
+                ctx.fillStyle = boss.color;
+                ctx.fillRect(boss.x, boss.y, boss.width, boss.height);
+                ctx.shadowBlur = 0;
+                
+                // ボスタイプ別の詳細デザイン
+                if (boss.type === 'guardian') {
+                    // Guardian - 盾型ボス
+                    ctx.fillStyle = '#ffffff';
+                    ctx.fillRect(boss.x + 15, boss.y + 10, boss.width - 30, 8);
+                    ctx.fillRect(boss.x + boss.width/2 - 4, boss.y + 20, 8, boss.height - 30);
+                    // 装甲プレート
+                    ctx.fillStyle = '#cccccc';
+                    for(let i = 0; i < 3; i++) {
+                        ctx.fillRect(boss.x + 10 + i * 20, boss.y + 30, 15, 6);
+                    }
+                } else if (boss.type === 'destroyer') {
+                    // Destroyer - 戦艦型ボス
+                    ctx.fillStyle = '#ffffff';
+                    // 砲塔
+                    ctx.fillRect(boss.x + 20, boss.y + 15, 15, 25);
+                    ctx.fillRect(boss.x + 45, boss.y + 15, 15, 25);
+                    ctx.fillRect(boss.x + 70, boss.y + 15, 15, 25);
+                    // エンジン
+                    ctx.fillStyle = '#ffaa00';
+                    ctx.fillRect(boss.x + 10, boss.y + boss.height - 20, 80, 8);
+                    // ブリッジ
+                    ctx.fillStyle = '#00ffff';
+                    ctx.fillRect(boss.x + 35, boss.y + 5, 30, 15);
+                } else if (boss.type === 'overlord') {
+                    // Overlord - 要塞型ボス
+                    ctx.fillStyle = '#ffffff';
+                    // メインタワー
+                    ctx.fillRect(boss.x + boss.width/2 - 8, boss.y + 10, 16, 40);
+                    // サイドタワー
+                    ctx.fillRect(boss.x + 15, boss.y + 25, 12, 30);
+                    ctx.fillRect(boss.x + boss.width - 27, boss.y + 25, 12, 30);
+                    // エネルギーコア
+                    ctx.fillStyle = '#ff00ff';
+                    ctx.beginPath();
+                    ctx.arc(boss.x + boss.width/2, boss.y + boss.height/2, 15, 0, Math.PI * 2);
+                    ctx.fill();
+                    // 装甲
+                    ctx.fillStyle = '#888888';
+                    for(let i = 0; i < 4; i++) {
+                        for(let j = 0; j < 4; j++) {
+                            ctx.fillRect(boss.x + 10 + i * 25, boss.y + 60 + j * 15, 20, 10);
+                        }
+                    }
+                }
+                
+                // ダメージエフェクト
+                if (boss.hp < boss.maxHp * 0.5) {
+                    ctx.fillStyle = 'rgba(255, 0, 0, 0.3)';
+                    ctx.fillRect(boss.x, boss.y, boss.width, boss.height);
+                }
+                
+                // フェーズに応じたオーラ
+                if (boss.phase >= 2) {
+                    ctx.strokeStyle = boss.phase === 2 ? '#ffff00' : '#ff0000';
+                    ctx.lineWidth = 3;
+                    ctx.strokeRect(boss.x - 3, boss.y - 3, boss.width + 6, boss.height + 6);
+                }
+                
+                ctx.restore();
+                
+                // ボスHPバー（大きめ）
+                const bossHpPercent = boss.hp / boss.maxHp;
+                ctx.fillStyle = 'rgba(0, 0, 0, 0.8)';
+                ctx.fillRect(40, 40, canvas.width - 80, 30);
+                ctx.fillStyle = '#ff0000';
+                ctx.fillRect(50, 50, canvas.width - 100, 20);
+                ctx.fillStyle = bossHpPercent > 0.5 ? '#00ff00' : bossHpPercent > 0.2 ? '#ffff00' : '#ff4444';
+                ctx.fillRect(50, 50, (canvas.width - 100) * bossHpPercent, 20);
+                ctx.strokeStyle = '#ffffff';
+                ctx.lineWidth = 2;
+                ctx.strokeRect(50, 50, canvas.width - 100, 20);
+                
+                // ボス名表示
+                ctx.fillStyle = '#ffffff';
+                ctx.font = 'bold 16px Arial';
+                ctx.textAlign = 'center';
+                ctx.fillText(`BOSS: ${boss.type.toUpperCase()} (Phase ${boss.phase})`, canvas.width / 2, 37);
+                ctx.fillText(`HP: ${boss.hp}/${boss.maxHp}`, canvas.width / 2, 85);
+                ctx.textAlign = 'left';
+            }
+            // 敵描画
+            enemies.forEach(enemy => {
+                const stats = enemyTypes[enemy.type];
+                ctx.fillStyle = stats.color;
+                ctx.fillRect(enemy.x, enemy.y, enemy.width, enemy.height);
+                
+                // HP バー
+                if (enemy.hp < enemy.maxHp) {
+                    ctx.fillStyle = '#ff0000';
+                    ctx.fillRect(enemy.x, enemy.y - 8, enemy.width, 4);
+                    ctx.fillStyle = '#00ff00';
+                    ctx.fillRect(enemy.x, enemy.y - 8, (enemy.width * enemy.hp) / enemy.maxHp, 4);
+                }
+            });
+            
+            // 物資描画
+            supplies.forEach(supply => {
+                ctx.save();
+                ctx.translate(supply.x + supply.width / 2, supply.y + supply.height / 2);
+                ctx.rotate(supply.rotation);
+                ctx.fillStyle = supplyTypes[supply.type].color;
+                ctx.fillRect(-supply.width / 2, -supply.height / 2, supply.width, supply.height);
+                // 十字マーク
+                ctx.fillStyle = 'white';
+                if (supply.type === 'health') {
+                    ctx.fillRect(-8, -2, 16, 4);
+                    ctx.fillRect(-2, -8, 4, 16);
+                } else {
+                    ctx.fillRect(-6, -2, 12, 4);
+                    ctx.fillRect(-2, -6, 4, 6);
+                }
+                ctx.restore();
+            });
+            
+            // パーティクル描画
+            particles.forEach(particle => {
+                const alpha = particle.life / particle.maxLife;
+                ctx.globalAlpha = alpha;
+                ctx.fillStyle = particle.color;
+                ctx.fillRect(particle.x - particle.size / 2, particle.y - particle.size / 2, particle.size, particle.size);
+            });
+            ctx.globalAlpha = 1;
+            
+            // UI更新
+            document.getElementById('hp').textContent = Math.max(0, player.hp);
+            document.getElementById('ammo').textContent = player.ammo;
+            document.getElementById('score').textContent = gameState.score;
+            document.getElementById('level').textContent = gameState.level;
+            document.getElementById('kills').textContent = gameState.kills;
+            document.getElementById('difficulty').textContent = gameState.difficulty.toFixed(1);
+            
+            // HPバー
+            const hpPercent = player.hp / player.maxHp;
+            ctx.fillStyle = hpPercent > 0.5 ? '#00ff00' : hpPercent > 0.2 ? '#ffff00' : '#ff0000';
+            ctx.fillRect(10, canvas.height - 30, 200 * hpPercent, 10);
+            ctx.strokeStyle = '#ffffff';
+            ctx.strokeRect(10, canvas.height - 30, 200, 10);
+            
+            // 弾薬バー
+            const ammoPercent = player.ammo / player.maxAmmo;
+            ctx.fillStyle = '#00ffff';
+            ctx.fillRect(10, canvas.height - 15, 200 * ammoPercent, 8);
+            ctx.strokeRect(10, canvas.height - 15, 200, 8);
+        }
+        
+        // ゲームループ
+        function gameLoop() {
+            update();
+            draw();
+            requestAnimationFrame(gameLoop);
+        }
+        
+        // 敵生成タイマー（難易度調整）
+        setInterval(() => {
+            if (gameState.running && !gameState.bossActive) {
+                const spawnChance = 0.2 + gameState.difficulty * 0.1;
+                if (Math.random() < spawnChance) {
+                    if (gameState.waveTimer > 300 && Math.random() < 0.3) {
+                        spawnEnemyWave();
+                        gameState.waveTimer = 0;
+                    } else {
+                        spawnEnemy();
+                    }
+                }
+            }
+        }, 800);
+        
+        // 物資生成タイマー
+        setInterval(() => {
+            if (gameState.running && (player.ammo < 5 || player.hp < 30 || Math.random() < 0.1)) {
+                spawnSupply();
+            }
+        }, 3000);
+        
+        // レーザー警告生成タイマー（頻度大幅アップ）
+        setInterval(() => {
+            if (gameState.running && gameState.level >= 2) {
+                const laserChance = 0.3 + gameState.difficulty * 0.1; // 基本確率を大幅アップ
+                if (Math.random() < laserChance) {
+                    createLaserWarning();
+                    // 高難易度では連続レーザーの確率も上昇
+                    if (gameState.difficulty > 3 && Math.random() < 0.6) {
+                        setTimeout(() => createLaserWarning(), 800);
+                    }
+                    // さらに高難易度では3連レーザー
+                    if (gameState.difficulty > 6 && Math.random() < 0.4) {
+                        setTimeout(() => createLaserWarning(), 1600);
+                    }
+                }
+            }
+        }, 2000); // 間隔も短縮（4秒→2秒）
+        
+        // 再開機能
+        function restartGame() {
+            gameState = { 
+                running: true, 
+                score: 0, 
+                level: 1, 
+                kills: 0, 
+                bossActive: false, 
+                bossTimer: 0, 
+                difficulty: 1, 
+                waveTimer: 0 
+            };
+            player.x = canvas.width / 2;
+            player.y = canvas.height - 80;
+            player.hp = 100;
+            player.ammo = 30;
+            player.invulnerable = 0;
+            bullets = [];
+            enemies = [];
+            enemyBullets = [];
+            supplies = [];
+            particles = [];
+            laserWarnings = [];
+            lasers = [];
+            boss = null;
+            document.getElementById('gameOver').style.display = 'none';
+        }
+        
+        // イベントリスナー
+        document.addEventListener('keydown', (e) => {
+            keys[e.key] = true;
+            if (e.key === ' ') {
+                e.preventDefault();
+                if (gameState.running) {
+                    shoot(player.x + player.width / 2 - 2, player.y);
+                }
+            }
+            // 矢印キーのデフォルト動作を防ぐ
+            if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
+                e.preventDefault();
+            }
+        });
+        
+        document.addEventListener('keyup', (e) => {
+            keys[e.key] = false;
+        });
+        
+        // ゲーム開始
+        initStars();
+        gameLoop();
+    </script>
+</body>
+</html>
